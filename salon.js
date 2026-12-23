@@ -63,7 +63,7 @@
   function wall(){
     const root=$('#catalog'),works=$('.works'),tapestry=$('.tapestry'),pool=$('.pool');
     preview(works);
-    const lights=[[31,56,54],[81,37,42],[41,48,59],[74,47,30]];
+    const lights=[[0,86,77],[124,23,53],[22,62,99],[105,51,14]];
     const drapes=all('.wash img');
     const label=$('.section-lead'),letters=all('.letters span',label);
     const ornaments=all('.flourish',label);
@@ -151,7 +151,7 @@
     const words=all('.chapter'),buttons=all('[data-study]');
     const pigment=$('.pigment'),backs=all('.pigment img'),iris=all('.scope div');
     const macros=all('.scope img'),tabs=$('.study-tabs'),narration=$('.narration');
-    const tones=[[118,48,32],[85,42,27],[63,73,53]];
+    const tones=[[163,35,43],[127,49,10],[13,90,64]];
     let active=0,manual=0;
     function length(){
       return Math.max(0,area.offsetHeight-view.offsetHeight);
