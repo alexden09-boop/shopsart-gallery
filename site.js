@@ -23,7 +23,11 @@
   }
   function dismiss(dialog){
     if(!dialog?.open||dialog.dataset.closing)return;
-    const effect=animate(dialog,dialog.id==='zoom'?[{opacity:1},{opacity:0}]:[{transform:'translateX(0)'},{transform:'translateX(100%)'}],dialog.id==='zoom'?185:320,0,cross);
+    const viewer=dialog.id==='zoom';
+    if(viewer)dialog.dispatchEvent(new Event('return-to-album'));
+    const effect=animate(dialog,viewer?
+      [{opacity:1},{opacity:.94,offset:.46},{opacity:0}]:
+      [{transform:getComputedStyle(dialog).transform},{transform:'translateX(100%)'}],viewer?365:310,0,cross);
     const end=()=>{dialog.close();delete dialog.dataset.closing};
     if(!effect)return end();
     dialog.dataset.closing='1';
@@ -182,7 +186,7 @@
         }
         nearby.unobserve(target);
       }
-    },{rootMargin:'380px 0px'});
+    },{rootMargin:'680px 0px'});
     for(const node of $$('.plinth,img[data-full]'))nearby.observe(node);
     works.addEventListener('click',e=>{
       const a=e.target.closest('a[data-art]');
@@ -207,7 +211,17 @@
       if(!keepLimit)state.limit=pageSize;
       const words=clean(state.query).split(' ');
       const old = new Map();
-      if(effects&&!reduced.matches)for(const el of cards)if(!el.hidden)old.set(el,el.getBoundingClientRect());
+      const changingView=works.classList.contains('list')!==(state.layout==='list');
+      if(effects&&!reduced.matches){
+        for(const el of cards)if(!el.hidden){
+          old.set(el,$('.hang',el).getBoundingClientRect());
+        }
+      }
+      for(const card of cards){
+        for(const node of [card,$('.plinth',card),$('.caption',card),$('.heart-btn',card)]){
+          for(const effect of node.getAnimations())if(!effect.transitionProperty)effect.cancel();
+        }
+      }
       const matches=cards.filter(({dataset:d})=>
         (state.genre==='all'||d.genre===state.genre)&&
         (state.status==='all'||(d.sold==='true')===(state.status==='sold'))&&
@@ -225,7 +239,8 @@
         card.dataset.shape=aspect>1.5?'panorama':aspect>1?'landscape':'portrait';
         card.dataset.pos=i%3;
         card.dataset.row=Math.floor(i/3)%4;
-        card.dataset.small=i%5;
+        const trailingSingle=i===visible.length-1 && [1,3].includes(i%5);
+        card.dataset.small=trailingSingle?0:i%5;
         works.append(card);
       });
       // Give a landscape more wall space while keeping the reading order.
@@ -258,14 +273,26 @@
       more.hidden=matches.length<=visible.length;
       $('span',more).textContent=Math.min(pageSize,matches.length-visible.length);
       if(effects&&!reduced.matches){
-        const boxes=visible.map(el=>el.getBoundingClientRect());
+        // Follow the centre of each actual frame, including a change of layout.
+        const boxes=visible.map(el=>$('.hang',el).getBoundingClientRect());
         visible.forEach((card,i)=>{
           const current=boxes[i],last=old.get(card);
-          if(current.top>innerHeight+50||current.bottom<0)return;
-          if(last&&Math.abs(last.top-current.top)<innerHeight){
-            const dx=last.x-current.x,dy=last.y-current.y;
-            if(dx||dy)animate(card,[{transform:`translate(${dx}px,${dy}px)`,opacity:.45},{transform:'none',opacity:1}],650);
-          }else floatIn(card,Math.min(175,i*42));
+          if(current.top>innerHeight+65||current.bottom<0)return;
+          if(last&&current.width&&last.width&&Math.abs(last.top-current.top)<innerHeight){
+            const dx=last.x-current.x+(last.width-current.width)/2;
+            const dy=last.y-current.y+(last.height-current.height)/2;
+            const ratio=last.width/current.width;
+            if(Math.abs(dx)+Math.abs(dy)<.5&&Math.abs(1-ratio)<.005)return;
+            animate($('.plinth',card),[
+              {transform:`translate(${dx}px,${dy}px) scale(${ratio})`},
+              {transform:'none'}],580);
+            if(changingView&&state.layout==='list'){
+              animate(card,[{borderColor:'transparent'},{borderColor:'var(--rule)'}],340,235);
+            }
+            for(const node of [$('.caption',card),$('.heart-btn',card)]){
+              animate(node,[{opacity:0,translate:'0 10px'},{opacity:1,translate:'0 0'}],350,changingView?264:135);
+            }
+          }else floatIn(card,Math.min(156,i*36));
         });
       }
       remember();
@@ -307,7 +334,7 @@
     const dialog=$('#zoom');
     const space=$('.zoom-space');
     const title=$('.facts h1').textContent;
-    let pos=0, scale=1, x=0, y=0, revision=0, panning=null;
+    let pos=0, intent=0, scale=1, x=0, y=0, revision=0, panning=null;
     const clamp=(n,max)=>Math.max(-max,Math.min(max,n));
     const pointers=new Map();
     const makePlate=i=>{
@@ -318,10 +345,13 @@
       img.alt=title+' · '+choices[i].dataset.label;
       return el;
     };
+    const indexOf=n=>(n+choices.length)%choices.length;
+    const rectTransform=(from,to)=>`translate(${from.x-to.x+(from.width-to.width)/2}px,${from.y-to.y+(from.height-to.height)/2}px) scale(${from.width/to.width})`;
     function adjust(s=1,px=0,py=0,instant=false){
       const plate=$('.plate',space);
       if(!plate)return;
-      const previous=getComputedStyle(plate).transform;
+      $('.retiring',space)?.remove();
+      const previous=!instant&&plate.getBoundingClientRect();
       const next=Math.max(1,Math.min(4,s));
       if(next!==scale){
         const bounds=space.getBoundingClientRect();
@@ -330,14 +360,20 @@
         y=cy+(y-cy)*next/scale;
       }
       scale=next;
-      x=clamp(x,Math.max(0,(plate.offsetWidth*scale-space.clientWidth)/2));
-      y=clamp(y,Math.max(0,(plate.offsetHeight*scale-space.clientHeight)/2));
-      if(scale===1){x=y=0}
-      const destination=`translate3d(${x}px,${y}px,0) scale(${scale})`;
+      // Render at the requested size. Only the short interpolation uses a
+      // scaled layer, so a held zoom samples the original photograph again.
+      plate.style.setProperty('--magnification',scale);
       for(const effect of plate.getAnimations())effect.cancel();
-      plate.style.transition='none';
+      x=clamp(x,Math.max(0,(plate.offsetWidth-space.clientWidth)/2));
+      y=clamp(y,Math.max(0,(plate.offsetHeight-space.clientHeight)/2));
+      if(scale===1){x=y=0}
+      const destination=`translate(${x}px,${y}px)`;
+      if(!instant){
+        plate.style.transform='none';
+        const start=rectTransform(previous,plate.getBoundingClientRect());
+        animate(plate,[{transform:start},{transform:destination}],315);
+      }
       plate.style.transform=destination;
-      if(!instant)animate(plate,[{transform:previous},{transform:destination}],350);
       space.classList.toggle('zoomed',scale>1);
       $('[data-zoom="0"]').textContent=Math.round(scale*100)+'%';
       $('[data-zoom="-1"]').disabled=scale<=1;
@@ -350,39 +386,113 @@
       adjust(1,0,0,true);
       return plate;
     }
-    async function choose(index){
+    // Hold the outgoing image at its actual position until the next is
+    // decoded. Limit rapid reversals to two visible photographs at a time.
+    function hold(container){
+      if(reduced.matches)return;
+      $('.retiring',container)?.remove();
+      const old=$('.plate',container);
+      if(!old)return;
+      const copy=document.createElement('span');
+      copy.className='retiring';
+      copy.setAttribute('aria-hidden','true');
+      const box=old.getBoundingClientRect(),bounds=container.getBoundingClientRect();
+      copy.style.cssText=old.style.cssText;
+      Object.assign(copy.style,{width:box.width+'px',height:box.height+'px',
+        left:box.left-bounds.left+'px',top:box.top-bounds.top+'px',transform:'none'});
+      copy.style.setProperty('--previous',`url("${$('img',old).getAttribute('src')}")`);
+      return copy;
+    }
+    function exchange(container,next,previous,dir){
+      if(!previous)return;
+      container.append(previous);
+      // Both masks share a screen coordinate, even when changing from a
+      // zoomed portrait to a landscape. The photographs never double up.
+      const bounds=container.getBoundingClientRect();
+      const old=previous.getBoundingClientRect(),fresh=next.getBoundingClientRect();
+      const min=Math.max(bounds.left,Math.min(old.left,fresh.left))-32;
+      const max=Math.min(bounds.right,Math.max(old.right,fresh.right))+32;
+      const edges=dir>0?[min,max]:[max,min];
+      const reveal=(box,keepLeft)=>edges.map(edge=>({clipPath:keepLeft?
+        `inset(-50px ${box.right-edge-.5}px -50px -50px)`:
+        `inset(-50px -50px -50px ${edge-box.left-.5}px)`}));
+      const leave=animate(previous,reveal(old,dir<0),510,0,cross);
+      leave.onfinish=leave.oncancel=()=>previous.remove();
+      animate(next,reveal(fresh,dir>0),510,0,cross);
+    }
+    async function choose(index,dir=Math.sign(index-pos)){
       const ticket=++revision;
-      pos=(index+choices.length)%choices.length;
-      const next=makePlate(pos);
-      try{await $('img',next).decode()}catch{}
+      intent=indexOf(index);
+      if(intent===pos)return;
+      const next=makePlate(intent);
+      try{await $('img',next).decode()}catch{
+        if(ticket===revision){
+          intent=pos;
+          const note='Не удалось загрузить фото. Попробуйте ещё раз.';
+          if(dialog.open)$('.zoom-head span').textContent=note;
+          else notify(note);
+        }
+        return;
+      }
       if(ticket!==revision)return;
+      const viewer=dialog.open;
+      const container=viewer?space:stage;
+      const previous=hold(container);
+      pos=intent;
       choices.forEach((b,i)=>setPressed(b,pos===i));
       const belt=$('.photo-belt');
       const b=choices[pos];
-      if(belt.scrollWidth>belt.clientWidth)belt.scrollLeft=b.offsetLeft-belt.offsetLeft-(belt.clientWidth-b.clientWidth)/2;
-      $('.album-label span').textContent=b.dataset.label;
+      if(belt.scrollWidth>belt.clientWidth){
+        const left=b.getBoundingClientRect().left-belt.getBoundingClientRect().left+belt.scrollLeft-(belt.clientWidth-b.clientWidth)/2;
+        belt.scrollTo({left,behavior:reduced.matches?'instant':'smooth'});
+      }
+      const label=$('.album-label span');
+      label.textContent=b.dataset.label;
       $('.album-label span+span').textContent=pad(pos+1)+' / '+pad(choices.length);
+      animate(label,[{opacity:.4,translate:`${dir*7}px 0`},{opacity:1,translate:'0 0'}],320);
       $('.plate',stage).replaceWith(next);
-      stage.style.setProperty('--still','url("'+$('img',b).getAttribute('src')+'")');
-      animate(dialog.open?syncViewer():next,[{opacity:.25,scale:'.96',clipPath:'inset(0 10% 0 10%)'},{opacity:1,scale:'1',clipPath:'inset(-15%)'}],555);
+      exchange(container,viewer?syncViewer():next,previous,dir);
     }
-    for(const b of choices)b.onclick=()=>choose(+b.dataset.photo);
-    swipe(stage,dir=>choose(pos+dir));
+    const step=dir=>choose(intent+dir,dir);
+    const warm=i=>{
+      if(navigator.connection?.saveData)return;
+      const img=new Image();
+      img.src=choices[indexOf(i)].dataset.src;
+      img.decode().catch(()=>{});
+    };
+    for(const b of choices){
+      b.onclick=()=>choose(+b.dataset.photo);
+      b.onpointerenter=()=>warm(+b.dataset.photo);
+    }
+    for(const b of $$('[data-gallery-step],[data-photo-step]')){
+      const dir=+(b.dataset.galleryStep||b.dataset.photoStep);
+      b.onclick=()=>step(dir);
+      b.onpointerenter=()=>warm(intent+dir);
+    }
+    swipe(stage,step);
     stage.addEventListener('click',()=>{
+      $('.retiring',stage)?.remove();
+      for(const effect of $('.plate',stage).getAnimations())effect.cancel();
       const origin=$('.plate',stage).getBoundingClientRect();
       show(dialog);
       const plate=syncViewer();
-      const bounds=plate.getBoundingClientRect();
-      const offsetX=origin.x-bounds.x+(origin.width-bounds.width)/2;
-      const offsetY=origin.y-bounds.y+(origin.height-bounds.height)/2;
-      animate(plate,[{transform:`translate(${offsetX}px,${offsetY}px) scale(${origin.width/bounds.width})`},{transform:'none'}],595,0,cross);
+      animate(plate,[{transform:rectTransform(origin,plate.getBoundingClientRect())},{transform:'none'}],510,0,cross);
     });
-    for(const b of $$('[data-photo-step]'))b.onclick=()=>choose(pos+Number(b.dataset.photoStep));
+    dialog.addEventListener('return-to-album',()=>{
+      const plate=$('.plate',space);
+      if(!plate)return;
+      $('.retiring',space)?.remove();
+      const current=plate.getBoundingClientRect(),dest=$('.plate',stage).getBoundingClientRect();
+      for(const effect of plate.getAnimations())effect.cancel();
+      plate.style.transform='none';
+      const box=plate.getBoundingClientRect();
+      animate(plate,[{transform:rectTransform(current,box)},{transform:rectTransform(dest,box)}],375,0,cross);
+    });
     for(const b of $$('[data-zoom]'))b.onclick=()=>adjust(+b.dataset.zoom?scale+.5*Number(b.dataset.zoom):1);
     document.addEventListener('keydown',e=>{
       if(($('dialog[open]')&&!dialog.open)||e.target.matches('input,textarea,select')||e.ctrlKey||e.altKey||e.metaKey)return;
       if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
-        e.preventDefault();choose(pos+(e.key==='ArrowRight'?1:-1));
+        e.preventDefault();step(e.key==='ArrowRight'?1:-1);
       }
       if(dialog.open){
         if(e.key==='+'||e.key==='=')adjust(scale+.5);
@@ -420,11 +530,18 @@
     space.onpointerup=e=>{
       pointers.delete(e.pointerId);
       if(!panning)return;
-      const {sx,sy,pinch}=panning;
+      const {sx,sy,pinch,afterPinch}=panning;
       panning=null;
-      if(pinch)return;
+      if(pinch){
+        if(pointers.size===1){
+          const [finger]=pointers.values();
+          panning={x,y,sx:finger.x,sy:finger.y,afterPinch:true};
+        }
+        return;
+      }
+      if(afterPinch)return;
       const dx=e.clientX-sx,dy=e.clientY-sy;
-      if(scale===1&&Math.abs(dx)>48&&Math.abs(dx)>Math.abs(dy)*1.3)choose(pos+(dx<0?1:-1));
+      if(scale===1&&Math.abs(dx)>48&&Math.abs(dx)>Math.abs(dy)*1.3)step(dx<0?1:-1);
       else if(Math.hypot(dx,dy)<7)adjust(scale>1?1:2.25,e.clientX,e.clientY);
     };
     space.onpointercancel=()=>{panning=null;pointers.clear()};

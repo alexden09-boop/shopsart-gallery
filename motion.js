@@ -26,22 +26,35 @@ window.exhibitMotion = (() => {
       (x3*(1+q)-x0)*width/height,y3*(1+q)-y0,0,q/height,
       0,0,1,0, x0*width,y0*height,0,1
     ]);
-    svg.style.transform=sqToImage.inverse().toString();
+    // Give the perspective transform enough source pixels. Otherwise the
+    // browser first shrinks the entire photo to the size of the clipped frame.
+    const [pw,ph]=svg.dataset.pixels.split(',').map(Number);
+    const density=Math.max(1,window.devicePixelRatio || 1);
+    const fx=Math.max(1,Math.min(3,pw/(width*density)));
+    const fy=Math.max(1,Math.min(3,ph/(height*density)));
+    svg.style.maxWidth='none';
+    svg.style.width=width*fx+'px';
+    svg.style.height=height*fy+'px';
+    svg.style.transform=sqToImage.inverse().scale(1/fx,1/fy).toString();
   }
   function showFrame(slide){
     const svg=one('.framed',slide);
     align(svg,svg.parentElement.clientWidth,svg.parentElement.clientHeight);
   }
   function stageMotion(dir,prev,current){
-    if (prev) {
-      still(prev);
-      animate(one('.hero-art',prev),[
-        {opacity:1,transform:'scale(1)'},{opacity:0,transform:`translateX(${-dir*9}%) scale(.91)`}
-      ],445,0,cross);
+    if(prev&&!reduced.matches){
+      // A quick second click should continue from the pose being displayed.
+      for(const effect of prev.getAnimations({subtree:true})){
+        if(!effect.animationName&&!effect.transitionProperty)effect.pause();
+      }
+      const leave=(node,end,duration,delay=0)=>node.animate([end],{
+        duration,delay,easing:cross,fill:'forwards'
+      });
+      leave(one('.hero-art',prev),{opacity:0,transform:`translateX(${-dir*8}%) scale(.935)`},465);
       all('.display span span,.display em',prev).forEach((el,i)=>
-        animate(el,[{transform:'translateY(0)'},{transform:`translateY(${-dir*125}%)`}],335,i*35,cross));
-      for(const el of all('.meta,.line-link,.eyebrow',prev)) animate(el,[{opacity:1},{opacity:0}],250);
-      animate(prev,[{opacity:1},{opacity:0}],520,0,cross);
+        leave(el,{opacity:0,transform:`translateY(${-dir*108}%)`},365,30*i));
+      for(const el of all('.meta,.line-link,.eyebrow',prev))leave(el,{opacity:0},245);
+      leave(prev,{opacity:0},545);
     }
     still(current);
     showFrame(current);
@@ -81,10 +94,14 @@ window.exhibitMotion = (() => {
       const x=last.clientX-rect.left, y=last.clientY-rect.top;
       const radius=glass.offsetWidth/2;
       const z=1.86;
-      const scale=rect.width/link.offsetWidth;
-      const px=x/scale,py=y/scale;
-      glass.style.translate=(px-radius)+'px '+(py-radius)+'px';
-      enlargement.style.transform='translate3d('+(radius-z*px)+'px,'+(radius-z*py)+'px,0) scale('+z+')';
+      const px=x*link.offsetWidth/rect.width,py=y*link.offsetHeight/rect.height;
+      // Keep the entire glass over the photograph at all four edges.
+      const cx=Math.max(radius+2,Math.min(link.offsetWidth-radius-2,px));
+      const cy=Math.max(radius+2,Math.min(link.offsetHeight-radius-2,py));
+      const mx=Math.max(radius,Math.min(z*link.offsetWidth-radius,z*px));
+      const my=Math.max(radius,Math.min(z*link.offsetHeight-radius,z*py));
+      glass.style.translate=(cx-radius)+'px '+(cy-radius)+'px';
+      enlargement.style.transform='translate3d('+(radius-mx)+'px,'+(radius-my)+'px,0) scale('+z+')';
     }
     function hide(){
       last=null;
@@ -153,7 +170,10 @@ window.exhibitMotion = (() => {
       const dir=direction || (intent>pos?1:-1);
       pos=intent;
       clearTimeout(timer);
-      for(const el of slides)el.classList.remove('leaving');
+      for(const el of slides){
+        if(el.classList.contains('leaving'))still(el);
+        el.classList.remove('leaving');
+      }
       prev.classList.replace('active','leaving');
       prev.inert=true;
       prev.setAttribute('aria-hidden','true');
@@ -161,7 +181,10 @@ window.exhibitMotion = (() => {
       cur.inert=false;
       cur.removeAttribute('aria-hidden');
       stageMotion(dir,prev,cur);
-      timer=setTimeout(()=>prev.classList.remove('leaving'), reduced.matches?0:510);
+      timer=setTimeout(()=>{
+        prev.classList.remove('leaving');
+        still(prev);
+      },reduced.matches?0:565);
       buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===pos)));
       bar.style.transform=`scaleX(${(pos+1)/n})`;
       num.textContent=String(pos+1).padStart(2,'0');
@@ -215,7 +238,10 @@ window.exhibitMotion = (() => {
       floatIn(one('header'),90);
       floatIn(one('.hero-controls'),370);
     }else showFrame(slides[0]);
-    setTimeout(()=>load(1),1000);
+    setTimeout(()=>{
+      if(hero.classList.contains('away')||navigator.connection?.saveData)return;
+      load(1);
+    },900);
   }
   function swipe(node,callback){
     let down=null,suppress=0;
@@ -245,22 +271,62 @@ window.exhibitMotion = (() => {
     if(!a||reduced.matches||e.ctrlKey||e.metaKey||e.shiftKey||e.defaultPrevented)return;
     const target=one('.plate,.lit-frame,.hang',a)||one('.lit-frame',a.closest('.slide')||a);
     if(!target)return;
-    const {x,y,width,height}=target.getBoundingClientRect();
-    try{sessionStorage.setItem('shopsart:opening',JSON.stringify({x,y,width,height,id:a.dataset.art,time:Date.now()}))}catch{}
+    const {x,y,width,height}=(one('.mount',target)||target).getBoundingClientRect();
+    const tone=one('.tapestry',a.closest('#catalog')||a)?.style.getPropertyValue('--tint')
+      || a.closest('.slide')?.style.getPropertyValue('--base')||'#43091a';
+    try{sessionStorage.setItem('shopsart:opening',JSON.stringify({x,y,width,height,tone,id:a.dataset.art,framed:!target.matches('.plate'),time:Date.now()}))}catch{}
   });
   function detail(){
+    const teaser=one('.next-frame .mount');
+    const artwork=one('image',teaser);
+    new ResizeObserver(([{contentRect:r}])=>align(one('svg',teaser),r.width,r.height)).observe(teaser);
+    const near=new IntersectionObserver(([entry])=>{
+      if(!entry.isIntersecting)return;
+      artwork.setAttribute('href',artwork.dataset.href);
+      near.disconnect();
+    },{rootMargin:'520px 0px'});
+    near.observe(teaser);
     const plate=one('.stage .plate');
     let source;
     try{source=JSON.parse(sessionStorage.getItem('shopsart:opening'));sessionStorage.removeItem('shopsart:opening')}catch{}
     const matches=source && source.id===one('[data-work]').dataset.work && Date.now()-source.time<5000;
-    if(matches && source.width){
+    if(matches&&source.width&&source.framed&&!reduced.matches){
+      // Carry the frame in a separate layer so the album's clipping edge
+      // cannot cut it off. A direct link just reveals the full photograph.
+      const moving=document.importNode(one('#arrival').content.firstElementChild,true);
+      const photo=one('image',moving);
+      photo.setAttribute('href',photo.dataset.href);
+      moving.classList.add('arrival');
       const r=plate.getBoundingClientRect();
-      animate(one('.stage'),[{opacity:.64},{opacity:1}],640);
-
+      const cx=source.x+source.width/2-r.x-r.width/2,cy=source.y+source.height/2-r.y-r.height/2;
+      const ratio=source.width/source.height;
+      const w=Math.min(r.width*1.14,r.height*ratio*1.14);
+      const h=w/ratio;
+      Object.assign(moving.style,{width:w+'px',height:h+'px',left:r.x+(r.width-w)/2+'px',top:r.y+(r.height-h)/2+'px'});
+      const wall=document.createElement('span');
+      wall.className='arrival-wall';
+      wall.setAttribute('aria-hidden','true');
+      wall.style.backgroundColor=source.tone;
+      document.body.append(wall,moving);
+      animate(wall,[{opacity:1},{opacity:0}],610,0,'cubic-bezier(.36,.08,.28,1)');
+      align(one('svg',moving),w,h);
+      // Match the visible opening first. The print grows only once the
+      // frame clears, so the two photographs share the same scale on contact.
+      const [ow,oh]=one('#arrival').dataset.opening.split(',').map(Number);
+      const inset=`scale(${Math.min(w*ow/r.width,h*oh/r.height)/100})`;
+      animate(moving,[
+        {transform:`translate(${cx}px,${cy}px) scale(${source.width/w})`},
+        {transform:'none'}],405,0,'cubic-bezier(.36,.07,.18,1)');
+      const fade=animate(moving,[{opacity:1},{opacity:0}],215,374,cross);
+      const finish=()=>{moving.remove();wall.remove()};
+      fade.onfinish=fade.oncancel=finish;
+      addEventListener('pagehide',finish,{once:true});
+      animate(one('.stage'),[{opacity:.25},{opacity:1}],540);
       animate(plate,[
-        {transform:`translate(${source.x+source.width/2-r.x-r.width/2}px,${source.y+source.height/2-r.y-r.height/2}px) scale(${Math.min(source.width/r.width,source.height/r.height)})`},
-        {transform:'none'}],815,0,cross);
-    }else if(!matches)floatIn(plate);
+        {opacity:0,transform:inset},{opacity:1,transform:inset,offset:.2},
+        {opacity:1,transform:inset,offset:.36,easing:'cubic-bezier(.27,.64,.24,1)'},
+        {opacity:1,transform:'none'}],540,335,'linear');
+    }else floatIn(plate);
     all('.facts > *').forEach((node,i)=>floatIn(node,(matches?360:100)+55*i));
     all('.photo-belt button').forEach((node,i)=>floatIn(node,125+44*i));
   }
