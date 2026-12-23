@@ -132,7 +132,16 @@
       const a=Math.floor(section)%4,b=(a+1)%4,t=section%1;
       tapestry.style.setProperty('--tint','rgb('+interpolate(lights[a],lights[b],t)+')');
       tapestry.style.setProperty('--drift',still?'0%':(clamp(-rect.top/Math.max(1,rect.height-h))-.5)*16+'%');
-      drapes.forEach((img,i)=>img.style.opacity=(i===a?1-t:i===b?t:0));
+      drapes.forEach((img,i)=>{
+        img.style.opacity=i===a?1-t:i===b?t:0;
+        // The small tapestry stays visible until this row's texture is decoded.
+        if(rect.top>h*.79||!img.dataset.full||navigator.connection?.saveData)return;
+        if(i!==a && (i!==b||t<.08))return;
+        const full=new Image();
+        full.src=img.dataset.full;
+        delete img.dataset.full;
+        full.decode().then(()=>{img.src=full.src}).catch(()=>{});
+      });
       cards.forEach(({hang,name,fav,side,row},i)=>{
         const r=bounds[i];
         if(r.bottom< -h*.2||r.top>h*1.25)return;
